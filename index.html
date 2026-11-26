@@ -495,6 +495,28 @@ a.card,.chip,.seg button,.opts button,.dtile,.mcell,.mname,.mcol{transition:back
 /* ---------- сбор фидбека тимлидов ---------- */
 .review-level{display:flex;gap:8px;align-items:center;font-size:13px;line-height:1.5;margin-top:8px}
 .review-context{margin:12px 0 18px}
+.it-review-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin-top:24px}
+.it-review-list .card h2{font-size:21px;line-height:1.25;margin:0}
+.it-review-list .card p{margin:8px 0 0;color:var(--mu)}
+.it-review-list .tag{margin-top:12px}
+.it-review-context{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);gap:32px;margin:24px 0 36px}
+.it-review-context h2{font-size:21px;margin:0 0 12px}
+.it-review-context p{margin:8px 0}
+.it-req{width:100%;border-collapse:collapse}
+.it-req th,.it-req td{border:0;border-bottom:1px solid var(--stroke);padding:8px;text-align:left;background:transparent}
+.it-req thead th{color:var(--mu);font-size:13px}
+.it-req tbody th{font-weight:500}
+.it-req .num{text-align:center}
+.it-review-context .fbl{margin:0}
+.it-save{margin-top:8px}
+.it-variant{display:block;border-top:1px solid var(--stroke);padding-top:7px;margin-top:8px}
+.it-variant b{display:block;font-size:.95em}
+.it-review-back{margin-top:24px}
+@media(max-width:760px){
+ .it-review-list,.it-review-context{grid-template-columns:minmax(0,1fr)}
+ .it-review-context{gap:20px}
+ .it-req th,.it-req td{padding:7px 4px}
+}
 .fbbar{display:flex;gap:16px;align-items:center;justify-content:space-between;flex-wrap:wrap;background:#fff;border:1.5px solid var(--stroke);border-radius:var(--r);padding:12px 16px;margin:14px 0 4px}
 .fbbar b{font-size:15px}
 .fbr{display:flex;gap:10px;align-items:center}
@@ -684,10 +706,21 @@ const compForGroup=(c,group)=>{
    сразу в память браузера и в очередь на отправку. Перезагрузка, случайный клик и обрыв сети
    ничего не теряют — неотправленное уходит при следующем открытии. Пока endpoint пустой,
    всё работает офлайн: ответы можно скачать файлом. */
-const FB=(()=>{
+function randomFeedbackId(){
+  return Array.from(crypto.getRandomValues(new Uint8Array(8)),n=>n.toString(16).padStart(2,'0')).join('');
+}
+function readFeedbackItems(prefix){
+  const rows=[];
+  try{
+    for(let i=0;i<localStorage.length;i++){
+      const key=localStorage.key(i);
+      if(key&&key.startsWith(prefix))rows.push(JSON.parse(localStorage.getItem(key)));
+    }
+  }catch(e){}
+  return rows.filter(Boolean);
+}
+function createFeedback(slug,who,sharedIT=false){
   const cfg=S.feedback||{}, leads=cfg.leads||[];
-  const slug=(new URLSearchParams(location.search).get('lead')||'').trim();
-  const who=leads.find(l=>l.slug===slug)||null;
   /* режим ведущего (?lead=call): отвечает не один лид, а встреча. Перед ответом выбирается, кто говорит,
      и запись уходит на этого лида — в ключ, в выгрузку и в таблицу. Пустой спикер — общее решение встречи. */
   const FAC=!!(who&&who.facilitator), SKEY='fb:speaker';
@@ -699,7 +732,14 @@ const FB=(()=>{
   const read=k=>{try{return JSON.parse(localStorage.getItem(k)||'{}');}catch(e){return {};}};
   const readA=k=>{try{return JSON.parse(localStorage.getItem(k)||'[]');}catch(e){return [];}};
   const write=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v));}catch(e){}};
-  let store=read(KEY), queue=readA(QKEY), sending=false;
+  // Две открытые карточки могут записать разные отзывы одновременно.
+  // Для новой формы каждый ответ и каждая ожидающая отправки строка имеют свой ключ.
+  const itemPrefix=KEY+':item:', pendingPrefix=QKEY+':';
+  const store=sharedIT?Object.fromEntries(readFeedbackItems(itemPrefix).map(r=>[r.key,r])):read(KEY);
+  let queue=sharedIT?readFeedbackItems(pendingPrefix).sort((a,b)=>a.at.localeCompare(b.at)):readA(QKEY), sending=false;
+  if(sharedIT)addEventListener('storage',e=>{
+    if(e.key&&e.key.startsWith(itemPrefix)&&e.newValue)store[e.key.slice(itemPrefix.length)]=JSON.parse(e.newValue);
+  });
   const stamp=()=>new Date().toISOString();
   /* as — записать на конкретного лида, не меняя переключатель: так работают адресные пункты повестки */
   function save(rec,as){
@@ -708,8 +748,13 @@ const FB=(()=>{
       lead:sp?sp.slug:(FAC?'call':slug),
       who:sp?sp.name:(FAC?'Созвон: общее решение':(who?who.name:slug))};
     store[key]=row;
-    write(KEY,store);
-    queue.push(row); write(QKEY,queue);
+    queue.push(row);
+    if(sharedIT){
+      row.eventId=randomFeedbackId();
+      write(itemPrefix+key,row);write(pendingPrefix+row.eventId,row);
+    }else{
+      write(KEY,store);write(QKEY,queue);
+    }
     flush(); paint();
   }
   /* таблица пишет автора на всю посылку, поэтому очередь уходит пачками по одному автору */
@@ -720,27 +765,36 @@ const FB=(()=>{
     const first=tag(queue[0]), batch=queue.filter(r=>tag(r)===first).slice(0,20);
     fetch(cfg.endpoint,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},
       body:JSON.stringify({lead:batch[0].lead||slug,who:batch[0].who||(who?who.name:''),rows:batch})})
-      .then(r=>r.ok?r.text():Promise.reject(r.status))
-      .then(()=>{queue=queue.filter(r=>!batch.includes(r));write(QKEY,queue);sending=false;paint();if(queue.length)flush();})
+      .then(r=>r.ok?r.json():Promise.reject(r.status))
+      .then(result=>{if(!result||result.ok!==true||result.got!==batch.length)throw new Error('Ответы не подтверждены');})
+      .then(()=>{
+        queue=queue.filter(r=>!batch.includes(r));
+        if(sharedIT){
+          for(const r of batch){try{localStorage.removeItem(pendingPrefix+r.eventId);}catch(e){}}
+        }else write(QKEY,queue);
+        sending=false;paint();if(queue.length)flush();
+      })
       .catch(()=>{sending=false;paint();});
   }
   const get=(key,as)=>store[K(key,as)]||null;
   const all=()=>Object.values(store);
   const count=()=>Object.keys(store).length;
-  function csv(){
+  function csv(records=all()){
     const head=['дата','лид','тип','компетенция','навык','вопрос','ответ','комментарий'];
-    const rows=all().sort((a,b)=>String(a.at).localeCompare(String(b.at)))
-      .map(r=>[r.at,r.who||(who?who.name:slug),r.kind,r.comp||'',r.atom||'',r.field||'',String(r.value??''),(r.comment||'').replace(/\n/g,' ')]);
+    const rows=records.slice().sort((a,b)=>String(a.at).localeCompare(String(b.at)))
+      .map(r=>[r.at,r.who||r.lead||(who?who.name:slug),r.kind,r.comp||'',r.atom||'',r.field||'',typeof r.value==='object'?JSON.stringify(r.value):String(r.value??''),(r.comment||'').replace(/\n/g,' ')]);
     const esc=v=>'"'+String(v).replace(/"/g,'""')+'"';
     return [head,...rows].map(r=>r.map(esc).join(';')).join('\n');
   }
-  function download(){
-    const blob=new Blob(['\ufeff'+csv()],{type:'text/csv;charset=utf-8'});
+  function download(records){
+    const blob=new Blob(['\ufeff'+csv(records)],{type:'text/csv;charset=utf-8'});
     const a=document.createElement('a');a.href=URL.createObjectURL(blob);
     a.download='фидбек-'+(slug||'без-автора')+'.csv';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);
   }
   function paint(){
+    if(FB.slug!==slug)return;
     const el=document.getElementById('fbbar');if(!el)return;
+    if(sharedIT&&!count()){el.querySelector('[data-fbcount]').textContent='Комментарий сохранится, когда вы выйдете из поля.';return;}
     const q=queue.length, sent=cfg.endpoint?(q?`${q} ждут отправки`:'всё отправлено'):'сохранено в браузере';
     el.querySelector('[data-fbcount]').textContent=`${count()} ${plural(count(),['ответ','ответа','ответов'])} · ${sent}`;
   }
@@ -751,10 +805,44 @@ const FB=(()=>{
     return fetch(cfg.endpoint+(cfg.endpoint.includes('?')?'&':'?')+'all=1').then(r=>r.json()).then(d=>d.rows||null).catch(()=>null);
   }
   const setSpeaker=v=>{speaker=v||'';try{localStorage.setItem(SKEY,speaker);}catch(e){}};
-  return {slug,who,active:!!who,fac:FAC,leads,save,get,all,count,csv,download,flush,paint,remote,
+  return {slug,who,active:!!who,sharedIT,fac:FAC,leads,save,get,all,count,csv,download,flush,paint,remote,
           speaker:()=>speaker,speakerName:()=>{const sp=spk();return sp?sp.name:'общее решение';},setSpeaker,
           hasEndpoint:!!cfg.endpoint};
-})();
+}
+const legacySlug=(new URLSearchParams(location.search).get('lead')||'').trim();
+const legacyFeedback=createFeedback(legacySlug,(S.feedback?.leads||[]).find(l=>l.slug===legacySlug)||null);
+let FB=legacyFeedback, sharedFeedback=null;
+const isSharedReviewer=name=>/^Участник IT · [0-9a-f]{16}$/.test(name);
+function storedReviewer(){
+  try{return localStorage.getItem('fb:it-reviewer')||'';}catch(e){return '';}
+}
+function activateFeedback(sharedIT){
+  if(sharedIT&&!sharedFeedback){
+    let id=storedReviewer();
+    if(!/^[0-9a-f]{16}$/.test(id)){
+      id=randomFeedbackId();
+      try{localStorage.setItem('fb:it-reviewer',id);}catch(e){}
+    }
+    const slug='it-'+id;
+    sharedFeedback=createFeedback(slug,{slug,name:'Участник IT · '+id,roles:[]},true);
+  }
+  FB=sharedIT?sharedFeedback:legacyFeedback;
+  if(sharedIT&&legacyFeedback.active)legacyFeedback.flush();
+}
+function localFeedbackRows(){
+  const rows=[];
+  const sessions=new Set([legacyFeedback,sharedFeedback].filter(Boolean));
+  const known=new Set([...sessions].map(s=>s.slug));
+  for(const s of sessions)rows.push(...s.all());
+  const slugs=legacyFeedback.leads.map(l=>l.slug);
+  const id=storedReviewer();
+  if(/^[0-9a-f]{16}$/.test(id)&&!known.has('it-'+id))rows.push(...readFeedbackItems('fb:it-'+id+':item:'));
+  for(const slug of slugs){
+    if(known.has(slug))continue;
+    try{rows.push(...Object.values(JSON.parse(localStorage.getItem('fb:'+slug)||'{}')));}catch(e){}
+  }
+  return rows.map(r=>({...r,lead:r.who||r.lead||''}));
+}
 const $=(s,r=document)=>r.querySelector(s);
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const COMP=Object.fromEntries(M.competencies.map(c=>[c.id,c]));
@@ -1086,10 +1174,56 @@ PAGES.comps=()=>{const ids=compView==='all'?READY_COMPS:new Set(M.roles.filter(r
   return `${crumbs(['Компетенции'])}<h1>Компетенции</h1><p class="lead muted">Общие и профильные умения для работы с ИИ. Выберите раздел, чтобы посмотреть требования и рабочие примеры.</p><div class="seg department-tabs" role="group" aria-label="Компетенции по ролям">${[['all','Все'],...LIBRARY_GROUPS].map(([v,t])=>`<button data-compview="${v}" class="${compView===v?'on':''}">${t}</button>`).join('')}</div>${[1,2,3].map(l=>{const g=list.filter(c=>c.layer===l);return g.length?`<h2>${S.layers[l]}</h2><div class="grid">${g.map(card).join('')}</div>`:'';}).join('')}${optional.length?`<h2>По отдельным задачам</h2><p class="muted small">Подключаются к порученной работе. Состав действий и нужный уровень определяются рабочим заданием.</p><div class="grid">${optional.map(card).join('')}</div>`:''}`;};
 PAGES.comps.after=()=>{$('#app').onclick=e=>{const b=e.target.closest('[data-compview]');if(b){compView=b.dataset.compview;render('#/comps');}};};
 
-PAGES.review=group=>{
- if(group!=='it')return PAGES.notfound();
- const leads=FB.leads.filter(l=>l.async_only&&l.roles.some(name=>M.roles.some(r=>r.name===name&&r.group===IT_GROUP)));
- return `${crumbs(['Обратная связь'])}<h1>Обратная связь по требованиям IT</h1><p class="lead">Выберите должность, требования которой хотите проверить.</p><p>Откройте нужную компетенцию. В сетке уровней нажмите на карточку навыка, чтобы оценить частоту работы, требуемый уровень и понятность формулировки или предложить правку.</p><p class="muted small">Ответы сохраняются автоматически и собираются по должностям. Если хотите указать своё имя, добавьте его в комментарий.</p><div class="grid">${leads.map(l=>{const ri=roleIdx(l.roles[0]),r=M.roles[ri];return `<a class="card" href="?lead=${encodeURIComponent(l.slug)}#/role/${ri}/middle"><h3>${r.name}</h3><p class="small muted">${r.oneliner||''}</p><span class="small">Открыть компетенции</span></a>`;}).join('')}</div>`;
+const itReviewRoles=M.roles.flatMap((r,ri)=>r.group===IT_GROUP?[ri]:[]);
+function itRolesForComp(c){
+  return itReviewRoles.filter(ri=>c.optional?appliesTo(c,ri):Object.values(M.roles[ri].requirements[c.id]||{}).some(Boolean));
+}
+const itReviewComps=M.competencies.filter(c=>itRolesForComp(c).length);
+const itReviewURL=cid=>cid==null?'#/review/it':'#/review/it/'+cid;
+
+function itRequirementsHTML(c){
+  const headers=c.optional?'<th scope="col">Когда нужна</th>':GORD.map(g=>`<th scope="col" class="num">${GRADES[g]}</th>`).join('');
+  const rows=itReviewRoles.map(ri=>{
+    const r=M.roles[ri],required=r.requirements[c.id];
+    let values;
+    if(c.optional)values=`<td>${appliesTo(c,ri)?'По отдельному поручению':'Не требуется'}</td>`;
+    else if(!required)values='<td colspan="3" class="muted">Не требуется</td>';
+    else values=GORD.map(g=>`<td class="num">${required[g]||'—'}</td>`).join('');
+    return `<tr data-review-role="${ri}"><th scope="row">${r.name}</th>${values}</tr>`;
+  }).join('');
+  return `<section><h2 id="it-req-title">Требования по должностям</h2><table class="it-req" data-review-requirements aria-labelledby="it-req-title"><thead><tr><th scope="col">Должность</th>${headers}</tr></thead><tbody>${rows}</tbody></table><p class="small muted">${c.optional?'Уровень определяет рабочее задание.':Object.entries(LVWORD).map(([n,w])=>n+' — '+w).join(', ')+'.'}</p></section>`;
+}
+function itRoleVariants(a,roleIds){
+  const variants=new Map();
+  roleIds.filter(ri=>appliesTo(a,ri)).forEach(ri=>{
+    const text=atomForRole(a,ri).text;
+    if(text===a.text)return;
+    if(!variants.has(text))variants.set(text,[]);
+    variants.get(text).push(M.roles[ri].name);
+  });
+  return [...variants].map(([text,names])=>`<span class="it-variant"><b>${names.map(esc).join(', ')}</b> ${esc(text)}</span>`).join('');
+}
+PAGES.review=(group,id)=>{
+  if(group!=='it')return PAGES.notfound();
+  if(id==null){
+    const card=c=>`<a class="card" href="${itReviewURL(c.id)}"><h2>${c.name}</h2><p>${c.tagline}</p>${c.optional?'<span class="tag">По отдельному поручению</span>':''}</a>`;
+    return `${crumbs(['Обратная связь IT'])}<h1>Обратная связь по компетенциям IT</h1><p class="lead">Выберите компетенцию. Внутри можно сравнить требования к должностям, оставить общий отзыв и предложить правку к любому навыку.</p><div class="it-review-list">${itReviewComps.map(card).join('')}</div>`;
+  }
+  const base=itReviewComps.find(comp=>String(comp.id)===id);
+  if(!base)return PAGES.notfound();
+  const c={...base,...WORK_DETAILS.group_competencies?.[IT_GROUP]?.[base.code]};
+  const roleIds=itRolesForComp(c);
+  return `${crumbs(['Обратная связь IT',itReviewURL()],[c.name])}<h1>${c.name}</h1><p class="lead">${c.how_it_looks.charAt(0).toUpperCase()+c.how_it_looks.slice(1)}</p>
+    <div class="it-review-context">${itRequirementsHTML(c)}<section><h2><label for="it-review-comment">Отзыв о компетенции</label></h2><p id="it-comment-help">Что стоит добавить, убрать или уточнить? Если замечание касается одной должности, укажите её.</p>
+    <div class="fbl"><textarea id="it-review-comment" aria-describedby="it-comment-help" data-fbcomp="${c.code}" data-k="general" rows="4">${esc(FB.get('comp:'+c.code+':general')?.comment||'')}</textarea></div>
+    <div id="fbbar" class="it-save"><span class="small muted" role="status" data-fbcount></span></div></section></div>
+    <h2>Навыки по уровням</h2><p>Нажмите на навык, чтобы оценить его или оставить комментарий.</p>${levelsHTML(c,{group:IT_GROUP,roleIds,itReview:true})}${optionalAtomsHTML(c,{group:IT_GROUP,roleIds})}
+    <p class="it-review-back"><a class="btn sec" href="${itReviewURL()}">К списку компетенций IT</a></p>`;
+};
+PAGES.review.after=(group,id)=>{
+  if(group!=='it')return;
+  if(id==null)FB.flush();
+  else if(itReviewComps.some(c=>String(c.id)===id))fbWire();
 };
 
 function reviewCompURL(cid,ri,g){return `#/comp/${cid}/role/${ri}/${g||'middle'}`;}
@@ -1109,11 +1243,6 @@ function compContextLinks(c,group){
   if(c.code==='B')links.push(['Задачи IT','#/comp/'+c.id+'/it',group===IT_GROUP]);
   roles.forEach(({r,ri})=>links.push([r.name,reviewCompURL(c.id,ri),false]));
   return `<div class="seg" role="group" aria-label="Рабочий контекст">${links.map(([label,url,current])=>`<a class="btn ${current?'':'sec'}" href="${url}">${label}</a>`).join('')}</div>`;
-}
-function reviewRoleHTML(ri,g){
- const r=M.roles[ri],card=(c,thr)=>`<a class="card" href="${reviewCompURL(c.id,ri,g)}"><h3>${c.name}</h3><div class="review-level">${thr?`${hb(thr)}<span>Уровень ${thr} · ${LVWORD[thr]}</span>`:'<span class="tag">По отдельным задачам</span>'}</div><p class="small muted">${thr?c.levels[thr]:c.activation}</p><span class="small">Открыть карточки навыков</span></a>`;
- const optional=optionalComps(ri);
- return `${crumbs(['Обратная связь IT','#/review/it'],[r.name])}<h1>${r.name}</h1><p class="muted">${r.group}</p><div class="seg" role="group" aria-label="Грейд">${Object.entries(GRADES).map(([k,v])=>`<button class="${k===g?'on':''}" data-go="#/role/${ri}/${k}">${v}</button>`).join('')}</div><p class="lead">${r.oneliner||''}</p>${fbHead({rolePage:true})}<h2>Компетенции должности</h2><div class="grid">${reqs(ri,g).map(q=>card(compForRole(COMP[q.comp],ri),q.thr)).join('')}</div>${optional.length?`<h2>По отдельным задачам</h2><div class="grid">${optional.map(c=>card(c,null)).join('')}</div>`:''}`;
 }
 
 const GORD=['junior','middle','senior'];
@@ -1146,7 +1275,6 @@ function roleStackHTML(ri,g){const comps=reqs(ri,g).map(q=>compForRole(COMP[q.co
  <p><button class="btn sec" data-stk="1">${stkOpen?'Скрыть инструменты':'Показать инструменты'}</button></p>
  ${stkOpen?comps.map(c=>`<h3 style="margin-top:18px">${c.name}</h3><div class="scroll"><table class="stack"><tr><th class="l">Задача</th><th>Основной</th><th>Альтернатива</th><th>Российский или свой контур</th></tr>${stackRows(c).map(x=>`<tr><td class="l"><b>${x.task}</b>${x.note&&!/[A-Z]\d\d|якор/i.test(x.note)?`<div class="muted small">${x.note}</div>`:''}</td><td>${x.main}</td><td>${x.alt}</td><td>${x.ru}</td></tr>`).join('')}</table></div>`).join(''):''}`;}
 PAGES.role=(i,g,emp)=>{const ri=+i,r=M.roles[ri];if(!r)return PAGES.notfound();const it=isIT(r);g=it?(GRADES[g]?g:'middle'):null;
-  if(FB.active&&FB.who?.async_only&&FB.who.roles.includes(r.name))return reviewRoleHTML(ri,g);
   const who=emp!=null?people(ri)[+emp]:null;
   const sameDiv=M.roles.map((x,j)=>({x,j})).filter(o=>o.x.group===r.group&&o.j!==ri);
   const nextRoles=it?[]:sameDiv.filter(o=>o.x.step===r.step+1),peers=sameDiv.filter(o=>it||o.x.step===r.step).slice(0,5);
@@ -1178,7 +1306,7 @@ function levelsHTML(c,o={}){
  const fbOn=FB.active&&!o.noBadges;   /* карточка навыка целиком — кнопка фидбека */
  const item=a=>{const done=fbOn&&FB.get('atom:'+a.id);
   return `<div class="lvitem${a.anchor?' anc':''}${fbOn?' fbable':''}${done?' fbdone':''}"${fbOn?` data-fb="${a.id}" role="button" tabindex="0" aria-label="Оставить фидбек: ${esc(a.text.slice(0,60))}"`:''}>`+
-   `${a.text}${showScope&&a.roles?`<span class="tag">${a.roles.map(n=>({'Frontend-разработчик (Vue / Nuxt)':'Frontend','PHP-разработчик':'PHP','Разработчик платформы Битрикс':'Битрикс','Верстальщик':'Вёрстка','Тестировщик ПО (QA)':'QA'}[n]||n)).join(', ')}</span>`:showScope&&a.groups?`<span class="tag">${a.groups.map(n=>n===IT_GROUP?'IT':n==='Административная поддержка'?'референт':n).join(' и ')}</span>`:''}${o.noBadges?'':`${a.anchor?' <span class="tag">по выданным правилам</span>':''}${a.task_type===5?' <span class="tag">результат</span>':''}`}`+
+   `${a.text}${o.itReview?itRoleVariants(a,o.roleIds):''}${showScope&&a.roles?`<span class="tag">${a.roles.map(n=>({'Frontend-разработчик (Vue / Nuxt)':'Frontend','PHP-разработчик':'PHP','Разработчик платформы Битрикс':'Битрикс','Верстальщик':'Вёрстка','Тестировщик ПО (QA)':'QA'}[n]||n)).join(', ')}</span>`:showScope&&a.groups&&!o.itReview?`<span class="tag">${a.groups.map(n=>n===IT_GROUP?'IT':n==='Административная поддержка'?'референт':n).join(' и ')}</span>`:''}${o.noBadges?'':`${a.anchor?' <span class="tag">по выданным правилам</span>':''}${a.task_type===5?' <span class="tag">результат</span>':''}`}`+
    `${done?'<span class="fbok" title="ваш ответ сохранён">✓</span>':''}${fbOn?'<span class="fbcta">оставить фидбек</span>':''}</div>`;};
  const head=`<div class="lnlab hd"></div>`+lvs.map(n=>`<div class="lvhead"><span class="lv">${n}</span><div><b>${M.levels[n]}</b><div class="muted small">${items.filter(a=>a.level===n).length} ${plural(items.filter(a=>a.level===n).length,['навык','навыка','навыков'])}</div></div></div>`).join('');
  if(!lines.length) return `<div class="lvmx" style="--cols:${lvs.length}">${head}${lvs.map(n=>`<div class="lvcell">${items.filter(a=>a.level===n).map(item).join('')}</div>`).join('')}</div>`;
@@ -1228,38 +1356,57 @@ function fbWire(){
   const app=$('#app');if(!app||!FB.active)return;
   fbEvents=new AbortController();const on=(target,type,fn,capture=false)=>target.addEventListener(type,fn,{capture,signal:fbEvents.signal});
   FB.paint();FB.flush();
+  const panel=$('#fbpanel');
+  let opener;
+  function openSkill(card){
+    opener=card;panel.innerHTML=fbPanel(card.dataset.fb);panel.querySelector('.mclose').focus();
+  }
+  function closeSkill(){
+    saveText(panel.querySelector('[data-fbtext]'));panel.innerHTML='';opener?.focus();
+  }
+  function saveText(t){
+    if(!t?.matches?.('[data-fbcomp],[data-fbtext]'))return;
+    const comment=t.value.trim(),id=t.dataset.fbtext;
+    const key=id?'atom:'+id:'comp:'+t.dataset.fbcomp+':'+t.dataset.k;
+    const prev=FB.get(key);
+    if(comment===(prev?.comment||''))return;
+    if(id){
+      FB.save({key,kind:'навык',comp:COMP[ATOM[id].comp].code,atom:id,field:'',value:prev?.value||{},comment});fbMark(id);
+    }else FB.save({key,kind:'компетенция',comp:t.dataset.fbcomp,field:t.dataset.k,value:'',comment});
+  }
+  const saveFocused=()=>saveText(document.activeElement);
+  fbEvents.signal.addEventListener('abort',saveFocused,{once:true});
+  on(window,'pagehide',saveFocused);
+  on(app,'focusout',e=>saveText(e.target),true);
+  on(panel,'focusout',e=>saveText(e.target),true);
   on(app,'click',e=>{
     const dl=e.target.closest('[data-fbdl]'); if(dl){FB.download();return;}
     const sp=e.target.closest('[data-spk]'); if(sp){FB.setSpeaker(sp.dataset.spk);render();return;}
     const dot=e.target.closest('[data-fb]');
-    if(dot){$('#fbpanel').innerHTML=fbPanel(dot.dataset.fb);return;}
+    if(dot)openSkill(dot);
   });
   on(app,'keydown',e=>{
     if(e.key!=='Enter'&&e.key!==' ')return;
     const dot=e.target.closest('[data-fb]');if(!dot)return;
-    e.preventDefault();$('#fbpanel').innerHTML=fbPanel(dot.dataset.fb);
+    e.preventDefault();openSkill(dot);
   });
-  on(app,'focusout',e=>{
-    const t=e.target.closest('[data-fbcomp]');
-    if(t) FB.save({key:'comp:'+t.dataset.fbcomp+':'+t.dataset.k,kind:'компетенция',comp:t.dataset.fbcomp,field:t.dataset.k,value:'',comment:t.value.trim()});
-  },true);
-  const panel=$('#fbpanel');if(!panel)return;
+  on(panel,'keydown',e=>{
+    if(e.key==='Escape'){e.preventDefault();closeSkill();return;}
+    if(e.key!=='Tab')return;
+    const fields=panel.querySelectorAll('button,textarea'),first=fields[0],last=fields[fields.length-1];
+    if(e.shiftKey&&e.target===first){e.preventDefault();last.focus();}
+    else if(!e.shiftKey&&e.target===last){e.preventDefault();first.focus();}
+  });
   on(panel,'click',e=>{
-    if(e.target.closest('[data-close]')){panel.innerHTML='';return;}
+    if(e.target.closest('[data-close]')){closeSkill();return;}
     const b=e.target.closest('[data-fbset]');if(!b)return;
     const id=b.dataset.fbset, prev=FB.get('atom:'+id)||{value:{},comment:''};
+    if(prev.value?.[b.dataset.k]===b.dataset.v)return;
     const value={...(prev.value||{})}; value[b.dataset.k]=b.dataset.v;
     const a=M.atoms.find(x=>x.id===id);
     FB.save({key:'atom:'+id,kind:'навык',comp:COMP[a.comp].code,atom:id,field:'',value,comment:prev.comment||''});
-    fbMark(id);panel.innerHTML=fbPanel(id);
+    fbMark(id);panel.innerHTML=fbPanel(id);panel.querySelector(`[data-k="${b.dataset.k}"][data-v="${b.dataset.v}"]`)?.focus();
   });
-  on(panel,'focusout',e=>{
-    const t=e.target.closest('[data-fbtext]');if(!t)return;
-    const id=t.dataset.fbtext, prev=FB.get('atom:'+id)||{value:{}};
-    const a=M.atoms.find(x=>x.id===id);
-    FB.save({key:'atom:'+id,kind:'навык',comp:COMP[a.comp].code,atom:id,field:'',value:prev.value||{},comment:t.value.trim()});
-    fbMark(id);
-  },true);
 }
 /* отметить карточку навыка как отвеченную, не перерисовывая страницу */
 function fbMark(id){
@@ -1273,10 +1420,10 @@ const fbSpeakers=()=>[{slug:'',short:'Общее'},...(FB.leads||[]).filter(l=>!
 function fbSwitch(){
   return `<div class="fbspk"><span class="muted small">Кто говорит</span><div class="seg fbseg">${fbSpeakers().map(l=>
     `<button data-spk="${l.slug}" class="${FB.speaker()===l.slug?'on':''}">${l.short||l.name}</button>`).join('')}</div></div>`;}
-function fbHead({rolePage=false}={}){
+function fbHead(){
   if(!FB.active) return `<p class="muted small fbhint">Фидбек по модели собираем по личной ссылке тимлида — если нужна, напишите нам.</p>`;
   const fac=FB.fac;
-  const instruction=rolePage?'Откройте компетенцию и нажмите на карточку навыка в сетке уровней.':'Нажмите на любой навык в сетке уровней, чтобы оставить фидбек.';
+  const instruction='Нажмите на любой навык в сетке уровней, чтобы оставить фидбек.';
   return `<div class="fbbar" id="fbbar"><div><b>${fac?'Созвон с лидами':FB.who.name}</b><div class="muted small">${fac
     ?`Ответ запишется на того, кто выбран справа: сейчас это <b>${FB.speakerName()}</b>. Нажмите на любой навык в сетке уровней. <a href="#/call">Повестка созвона</a>.`
     :`Отвечаете за: ${FB.who.roles.join(', ')}. ${instruction} Ответы сохраняются сразу — кнопку «отправить» жать не нужно.`}</div>${fac?fbSwitch():''}</div>
@@ -1291,15 +1438,15 @@ function fbComp(c){
 function fbPanel(atomId){
   const source=M.atoms.find(x=>x.id===atomId);if(!source)return '';
   const roleBox=$('#reqs'),contextBox=$('#comp-context'),ri=contextBox?+contextBox.dataset.role:roleBox?+roleBox.dataset.ri:M.roles.findIndex(r=>FB.who?.roles.includes(r.name));
-  const a=atomForRole(source,ri);
+  const a=FB.sharedIT?atomInGroup(source,IT_GROUP):atomForRole(source,ri);
   const c=COMP[a.comp], cur=FB.get('atom:'+atomId)||{};
   const v=cur.value||{};
   const pick=(k,opts)=>`<div class="fbrow"><span>${opts.title}</span><div class="seg fbseg">${opts.items.map(([val,t])=>`<button data-fbset="${atomId}" data-k="${k}" data-v="${val}" class="${String(v[k])===String(val)?'on':''}">${t}</button>`).join('')}</div></div>`;
   return `<div class="mpanel-bg" data-close="1"></div><aside class="mpanel" role="dialog" aria-label="Фидбек по навыку"><button class="mclose" data-close="1" aria-label="Закрыть">×</button>
    <h3>Фидбек по навыку</h3><p class="small muted">${c.name} · уровень ${a.level} · ${M.levels[a.level]}</p>
-   <p class="fbatom">${a.text}</p>
+   <p class="fbatom">${a.text}${FB.sharedIT?itRoleVariants(a,itRolesForComp(c)):''}</p>
    ${pick('freq',{title:'Как часто такая работа встречается',items:[[5,'каждый день'],[4,'раз в неделю'],[3,'раз в месяц'],[2,'раз в квартал'],[1,'реже']]})}
-   ${pick('level',{title:'Уровень для должности',items:[['low','занижен'],['ok','верно'],['high','завышен']]})}
+   ${pick('level',{title:FB.sharedIT?'Уровень навыка в компетенции':'Уровень для должности',items:[['low','занижен'],['ok','верно'],['high','завышен']]})}
    ${pick('clear',{title:'Формулировка',items:[['yes','понятна'],['part','спорно'],['no','непонятна']]})}
    <label class="fbl">Комментарий<textarea data-fbtext="${atomId}" rows="3" placeholder="что поправить">${esc(cur.comment||'')}</textarea></label>
    <p class="muted small">Ответ сохраняется в момент выбора.</p></aside>`;}
@@ -1310,19 +1457,23 @@ function fbRows(){
   if(FBSUM.rows){
     const last={};
     FBSUM.rows.forEach(r=>{const k=[r.lead,r.kind,r.comp,r.atom,r.field].join('|');
-      if(!last[k]||String(r.at)>String(last[k].at)) last[k]=r;});
+      if(!last[k]||String(r.at)>=String(last[k].at)) last[k]=r;});
     return Object.values(last);
   }
-  return FB.all().map(r=>({at:r.at,lead:FB.who?FB.who.name:FB.slug,kind:r.kind,comp:r.comp||'',atom:r.atom||'',field:r.field||'',value:r.value,comment:r.comment||''}));
+  return localFeedbackRows();
 }
 const FBLV={low:'занижен',ok:'верно',high:'завышен'};
 const FBCL={yes:'понятна',part:'спорно',no:'непонятна'};
-const FBFIELD={missing:'чего не хватает',extra:'что лишнее'};
+const FBFIELD={missing:'чего не хватает',extra:'что лишнее',general:'общий отзыв'};
 function fbVal(v,k){ if(v==null) return null; if(typeof v==='object') return v[k]==null?null:String(v[k]);
   try{const o=JSON.parse(v);return o&&typeof o==='object'?(o[k]==null?null:String(o[k])):null;}catch(e){return null;} }
 PAGES.fb=()=>{
   const rows=fbRows(), leads=FB.leads||[];
-  const byLead={}; rows.forEach(r=>{(byLead[r.lead]=byLead[r.lead]||[]).push(r);});
+  const byLead=Object.create(null); rows.forEach(r=>{(byLead[r.lead]=byLead[r.lead]||[]).push(r);});
+  const itRoles=M.roles.filter(r=>r.group===IT_GROUP).map(r=>r.name);
+  const sharedReviewers=Object.keys(byLead).filter(isSharedReviewer).sort()
+    .map(name=>({name,roles:itRoles,sharedIT:true}));
+  const participants=[...leads,...sharedReviewers];
   const design=M.competencies.filter(c=>READY_COMPS.has(c.id)||rows.some(r=>r.comp===c.code));
   const atomsOf=c=>compAtoms(c.id,null,true).length;
   const answered=(code,lead)=>new Set(rows.filter(r=>r.comp===code&&r.atom&&(!lead||r.lead===lead)).map(r=>r.atom)).size;
@@ -1351,11 +1502,11 @@ PAGES.fb=()=>{
    <button class="btn sec" data-fbdl="1">Скачать CSV</button></div><p class="muted small" id="fbping"></p>
   <h2>Кто ответил</h2>
   <table class="fbt"><thead><tr><th>Тимлид</th><th>Отвечает за</th><th class="num">Ответов</th><th class="num">Навыков</th><th>Последний ответ</th></tr></thead><tbody>
-  ${leads.map(l=>{const r=byLead[l.name]||byLead[l.slug]||[];
+  ${participants.map(l=>{const r=byLead[l.name]||byLead[l.slug]||[];
     const need=new Set(); M.roles.forEach((ro,ri)=>{if(!l.roles.includes(ro.name))return;const comps=new Set([...Object.keys(ro.requirements).map(Number),...optionalComps(ri).map(c=>c.id)]);comps.forEach(cid=>compAtoms(cid,ri,true).forEach(a=>need.add(a.id)));});
     const got=new Set(r.filter(x=>x.atom).map(x=>x.atom));
     const last=r.length?String(r.map(x=>x.at).sort().pop()).slice(0,10):'—';
-    return `<tr><td>${l.name}</td><td class="small muted">${l.roles.join(', ')}</td><td class="num">${r.length}</td><td class="num">${got.size} из ${need.size}</td><td class="small muted">${last}</td></tr>`;}).join('')}
+    return `<tr><td>${l.name}</td><td class="small muted">${l.sharedIT?'Компетенции IT':l.roles.join(', ')}</td><td class="num">${r.length}</td><td class="num">${got.size} из ${need.size}</td><td class="small muted">${last}</td></tr>`;}).join('')}
   </tbody></table>
   <h2>Покрытие по компетенциям</h2>
   <table class="fbt"><thead><tr><th>Компетенция</th><th class="num">Навыков с ответом</th><th>Доля</th><th class="num">Реплик о компетенции</th></tr></thead><tbody>${design.map(compRow).join('')}</tbody></table>
@@ -1364,11 +1515,11 @@ PAGES.fb=()=>{
   <h2>Частота: наша оценка и оценка тимлида</h2>
   <table class="fbt"><thead><tr><th>Навык</th><th>Компетенция</th><th>Тимлид</th><th>У нас</th><th>У тимлида</th></tr></thead><tbody>${freqDiff()||'<tr><td colspan="5" class="muted">Расхождений нет</td></tr>'}</tbody></table>
   <h2>Комментарии · ${shown.length}</h2>
-  <div class="chips">${['',...leads.map(l=>l.name)].map(n=>`<button class="chip${filt===n?' on':''}" data-fblead="${esc(n)}">${n||'все'}</button>`).join('')}</div>
+  <div class="chips">${['',...participants.map(l=>l.name)].map(n=>`<button class="chip${filt===n?' on':''}" data-fblead="${esc(n)}">${esc(n)||'все'}</button>`).join('')}</div>
   <div class="fbcomments">${shown.map(r=>`<div class="fbc"><div class="small muted">${r.lead} · ${r.comp||''}${r.atom?' · '+r.atom:''} · ${String(r.at).slice(0,10)}${r.field?' · '+(FBFIELD[r.field]||r.field):''}</div><p>${esc(r.comment)}</p>${r.atom&&ATOM[r.atom]?`<div class="small muted">${ATOM[r.atom].text}</div>`:''}</div>`).join('')||'<p class="muted">Пока пусто.</p>'}</div>`;};
 PAGES.fb.after=()=>{const app=$('#app');if(!app)return;
   app.onclick=e=>{
-    if(e.target.closest('[data-fbdl]')){FB.download();return;}
+    if(e.target.closest('[data-fbdl]')){FB.download(fbRows());return;}
     if(e.target.closest('[data-fbping]')){
       const out=$('#fbping');
       if(!FB.hasEndpoint){out.textContent='Адрес таблицы не указан: data/site.json → feedback.endpoint.';return;}
@@ -2104,11 +2255,23 @@ document.addEventListener('pointermove',e=>{
 document.addEventListener('pointerleave',()=>document.querySelectorAll('.fluid.on').forEach(f=>f.classList.remove('on')),true);
 
 /* ---------- роутер ---------- */
+function canonicalReviewHash(hash){
+  const lead=legacyFeedback.who;
+  if(!lead?.async_only)return hash;
+  const [route,id,context,role]=hash.slice(2).split('/');
+  if(route==='role'&&M.roles[id]?.group===IT_GROUP)return itReviewURL();
+  if(route==='comp'&&itReviewComps.some(c=>String(c.id)===id)&&
+    (context!=='role'||M.roles[role]?.group===IT_GROUP))return itReviewURL(id);
+  return hash;
+}
 function render(h){  /* h — маршрут без смены адреса (для автотестов) */
-  const [route,...args]=((h??location.hash).replace(/^#\/?/,'')||'home').split('/');
+  const requested=h??location.hash,hash=canonicalReviewHash(requested);
+  if(h==null&&hash!==requested)history.replaceState(history.state,'',hash);
+  const [route,...args]=(hash.replace(/^#\/?/,'')||'home').split('/');
   const page=PAGES[route]||PAGES.notfound;
   const a=args.map(x=>x==='-'?undefined:x);
   if(fbEvents){fbEvents.abort();fbEvents=null;}$('#fbpanel').innerHTML='';
+  activateFeedback(route==='review'&&a[0]==='it');
   const html=page(...a);header(route);const app=$('#app');app.onclick=app.onmouseover=null;document.onkeydown=null;app.innerHTML=html;if(page.after)page.after(...a);
   $('#ftr').innerHTML=route==='home'?'Прототип. Примеры профилей, команда и сводка по компании — условные данные.':'';
   window.scrollTo(0,0);
