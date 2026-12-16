@@ -728,6 +728,22 @@ a.card,.chip,.seg button,.opts button,.dtile,.mcell,.mname,.mcol{transition:back
  .company-matrix .mrow .mcov{padding-left:3px}
  .company-matrix .mrow .mbar{display:none}
 }
+@media print{
+ .pdfset #mx{padding:0}
+ .pdfset .mins{max-width:none;line-height:1.35}
+ .pdfset .mins li{margin-bottom:3px}
+ .pdfset #mx .mhead .mcol{padding:6px 1px;font-size:11px}
+ .pdfset #mx .mgroup{padding:2px 0}
+ .pdfset #mx .mglabel{margin:0;padding:2px 12px;font-size:10px}
+ .pdfset #mx .mrow{min-height:23px}
+ .pdfset #mx .mrow .mname{font-size:11px;line-height:1.1;padding:2px 5px 2px 0}
+ .pdfset #mx .mcell{height:23px}
+ .pdfset #mx .hb:not(.none){width:14px;height:14px}
+ .pdfset #mx .hb.core{outline-offset:2px}
+ .pdfset #mx .small{font-size:10px}
+ .pdfset #mx+.mleg{margin:6px 0}
+ .pdfset>.pdfnote{margin:6px 0 0}
+}
 </style>
 </head>
 <body>
